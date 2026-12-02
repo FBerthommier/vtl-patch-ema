@@ -1,0 +1,575 @@
+# SPDX-FileCopyrightText: 2026 Frédéric Berthommier
+# SPDX-License-Identifier: GPL-3.0-or-later
+# -*- coding: utf-8 -*-
+"""
+main.py
+=======
+``vtl-synth`` command-line interface.
+
+Subcommands (mirroring the vtl-pipeline reference layout)::
+
+    vtl-synth run "this is easy for us" -o ./out
+    vtl-synth text-to-wav "this is easy for us" -o ./out
+    vtl-synth tract-to-mp4 out/output.tract out/output.wav -o out/output.mp4
+    vtl-synth inspect out/output.tract --states 2 --ranges
+    vtl-synth plot-tract out/output.tract --which all -o out/tract.png
+
+``run`` produces the .tract (400 Hz tract+glottis vectors), .wav
+(44.1 kHz), .mp4 (sagittal animation, 25 Hz) and the SAMPA
+transcript; ``text-to-wav`` stops after the audio; input can also be
+given directly as engine SAMPA with ``--phonetic``::
+
+    vtl-synth run --phonetic "ba da ga | iowa a g" -o ./out
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+
+def _add_engine_options(p: argparse.ArgumentParser) -> None:
+    g = p.add_argument_group('engine options (COVTL model parameters)')
+    g.add_argument('--phonetic', action='store_true',
+                   help='input is already engine SAMPA (skip g2p)')
+    g.add_argument('-l', '--lang', default=None, metavar='CODE',
+                   help="language override for this call only (default: "
+                        "the active language set by setup_lang.py, cf. "
+                        "`python setup_lang.py show`)")
+    g.add_argument('--tcons', type=float, default=None, metavar='MS',
+                   help='consonant duration in ms (default: the active '
+                        'language profile, cf. constants.py LANG SECTION)')
+    g.add_argument('--tvoy', type=float, default=None, metavar='MS',
+                   help='vowel duration in ms (default: the active '
+                        'language profile)')
+    g.add_argument('--tpause', type=float, default=None, metavar='MS',
+                   help='short inter-word pause in ms (default: the active '
+                        'language profile)')
+    g.add_argument('--tpause-long', type=float, default=None, metavar='MS',
+                   help='long (end of sentence) pause in ms (default: the '
+                        'active language profile)')
+    g.add_argument('-f0', '--f0', type=float, default=None,
+                   help='fundamental frequency in Hz (default: f0_default '
+                        'of the active speaker constants, e.g. 102.216 '
+                        'for JD3, 114.908 for s1, 181.008 for s2)')
+    g.add_argument('-s', '--speaker', default='JD3',
+                   help='speaker name (default: JD3)')
+    g.add_argument('--no-ortho', action='store_true',
+                   help='disable the orthogonal branch')
+    g.add_argument('--engine', default='syl', choices=['syl', 'legacy'],
+                   help="trajectory engine (default: 'syl')")
+    g.add_argument('--expressive', action='store_true', default=False,
+                   help='expressive prosody (v1.1.0): syntactic breathing '
+                        '(short pauses at chunk boundaries) + sculpted F0 '
+                        'contour (pitch accents, per-chunk reset, nuclear '
+                        'fall). Default OFF (bit-identical monotone '
+                        'declination)')
+    g.add_argument('--no-expressive', dest='expressive',
+                   action='store_false',
+                   help='monotone declination (the default, stated '
+                        'explicitly)')
+
+
+def _resolve_lang(args: argparse.Namespace) -> str:
+    """Language for this call: explicit --lang, else setup_lang's active one.
+
+    Falls back to 'en' (the historical CMUdict gateway) when the
+    language pack is not installed (native constants have no
+    ACTIVE_LANG).
+    """
+    from vtl_synth.core import constants as _c
+    lang = getattr(args, 'lang', None) or getattr(_c, 'ACTIVE_LANG', 'en')
+    return lang
+
+
+def _make_pipeline(args: argparse.Namespace):
+    from vtl_synth import Pipeline
+    from vtl_synth.core import constants as _c
+    # args.f0 None -> f0_default of the active speaker constants
+    # (resolved inside Pipeline; D14 fix).
+    kwargs = dict(
+        f0_hz=args.f0,
+        speaker=args.speaker,
+        engine=args.engine,
+        use_orthogonal=not args.no_ortho,
+        t_cons_ms=args.tcons,
+        t_voy_ms=args.tvoy,
+        pause_short_ms=args.tpause,
+        pause_long_ms=args.tpause_long,
+    )
+    # lang= n'existe que lorsque le language pack est installe (le
+    # Pipeline natif multi-speakers ne connait pas ce parametre)
+    if args.lang is not None or hasattr(_c, 'ACTIVE_LANG'):
+        kwargs['lang'] = _resolve_lang(args)
+    else:
+        # pipeline natif : pas de sentinelles None (defaults historiques)
+        for key, default in (('t_cons_ms', 100.0), ('t_voy_ms', 80.0),
+                             ('pause_short_ms', 200.0),
+                             ('pause_long_ms', 320.0)):
+            if kwargs[key] is None:
+                kwargs[key] = default
+    # expressive= only exists when the language pack (>= v1.0.8) is
+    # installed (the native multi-speaker Pipeline has no expressive
+    # prosody)
+    if getattr(args, 'expressive', False):
+        kwargs['expressive'] = True
+    return Pipeline(**kwargs)
+
+
+def _print_lang(args: argparse.Namespace) -> None:
+    try:
+        from vtl_synth.utils.setlang import get_profile
+    except ImportError:
+        return          # language pack not installed: nothing to print
+    from vtl_synth.core import speaker_registry as sr
+    lang = _resolve_lang(args)
+    profile = get_profile(lang)
+    extra = ''
+    try:
+        from vtl_synth.utils.lexicon_loader import LEXICONS, has_lexicon
+        if lang in LEXICONS and has_lexicon(lang):
+            from vtl_synth.utils.lexicon_loader import lexicon_size
+            extra = f", lexicon: {lexicon_size(lang)} entries"
+        elif lang in LEXICONS:
+            extra = ', lexicon: ABSENT (rules only)'
+    except Exception:
+        extra = ', lexicon: LOAD ERROR'
+    print(f'  language  : {lang} ({profile.display_name}), '
+          f'speaker {sr.active_name()} — g2p: '
+          f'{profile.g2p_callable.__name__}{extra}')
+    prosody = ('expressive (syntactic breathing + pitch accents)'
+               if getattr(args, 'expressive', False)
+               else 'monotone (declination, default)')
+    print(f'  prosody   : {prosody}')
+
+
+# ==========================================================================
+# Subcommands
+# ==========================================================================
+
+def cmd_run(args: argparse.Namespace) -> int:
+    pipe = _make_pipeline(args)
+    result = pipe.run(args.text, output_dir=args.output_dir,
+                      use_g2p=not args.phonetic, video=not args.no_video,
+                      fps=args.fps, scale=args.scale, label=args.label,
+                      polar=args.polar)
+    print()
+    print('=' * 60)
+    print('SUCCESS')
+    _print_lang(args)
+    print(f'  SAMPA     : {result.sampa}')
+    print(f'  phrases   : {len(result.phrases)}')
+    print(f'  tract     : {result.tract_path} '
+          f'({result.n_frames} frames @400 Hz)')
+    print(f'  wav       : {result.wav_path} ({result.duration_s:.2f} s)')
+    if getattr(result, 'polar_path', None) is not None:
+        print(f'  polar     : {result.polar_path}')
+    if result.mp4_path is not None:
+        print(f'  mp4       : {result.mp4_path}')
+    print('=' * 60)
+    return 0
+
+
+def cmd_text_to_wav(args: argparse.Namespace) -> int:
+    pipe = _make_pipeline(args)
+    result = pipe.text_to_wav(args.text, output_dir=args.output_dir,
+                              use_g2p=not args.phonetic, label=args.label)
+    prosody = 'expressive' if getattr(args, 'expressive', False) else 'monotone'
+    print()
+    print(f'SUCCESS ({_resolve_lang(args)}, prosody: {prosody}): '
+          f'{result.wav_path} ({result.duration_s:.2f} s)')
+    return 0
+
+
+def cmd_tract_to_mp4(args: argparse.Namespace) -> int:
+    from vtl_synth import Pipeline
+    from vtl_synth.core.speaker_registry import announce
+    announce()
+    Pipeline.tract_to_mp4(args.tract, args.wav, out_path=args.output,
+                          fps=args.fps, scale=args.scale,
+                          work_dir=Path(args.output).parent / 'temp_video')
+    return 0
+
+
+def cmd_polar_video(args: argparse.Namespace) -> int:
+    """Dual-panel MP4: sagittal tract (left) + dynamic polar figure (right).
+
+    Requires a .polar intermediate file (100 Hz polar trajectories +
+    phoneme targets + timing); ``vtl-synth run --polar`` produces it
+    alongside the synthesis, or ``vtl-synth polar-build`` from a phrase.
+    """
+    from vtl_synth.video.polar_video import make_polar_video
+    from vtl_synth.core.speaker_registry import announce
+    announce()
+    make_polar_video(args.tract, args.polar, wav_path=args.wav,
+                     out_path=args.output, fps=args.fps, scale=args.scale,
+                     work_dir=Path(args.output).parent / 'temp_video')
+    return 0
+
+
+def cmd_polar_build(args: argparse.Namespace) -> int:
+    """Phrase (internal notation) -> .polar intermediate file."""
+    from vtl_synth.video.polar_video import build_polar, write_polar
+    from vtl_synth.utils.setlang import get_profile
+    from vtl_synth.core.constants import SpeakerConfig
+
+    profile = get_profile(_resolve_lang(args))
+    t_cons_ms = args.tcons if args.tcons is not None else \
+        (profile.t_cons_ms if profile is not None else 100.0)
+    t_voy_ms = args.tvoy if args.tvoy is not None else \
+        (profile.t_voy_ms if profile is not None else 80.0)
+    pause_short_ms = args.tpause if args.tpause is not None else \
+        (profile.pause_short_ms if profile is not None else 200.0)
+    pause_long_ms = args.tpause_long if args.tpause_long is not None else \
+        (profile.pause_long_ms if profile is not None else 320.0)
+    f0 = args.f0 if args.f0 is not None else SpeakerConfig().f0_default
+    del f0      # speaker/f0 do not change the polar geometry
+
+    phrases = [p.strip() for p in args.phrase.split('|') if p.strip()]
+    polar = build_polar(
+        phrases,
+        t_cons=max(1, round(t_cons_ms / 10.0)),
+        t_voy=max(1, round(t_voy_ms / 10.0)),
+        pause_short_ms=pause_short_ms, pause_long_ms=pause_long_ms)
+    out = write_polar(args.output, polar)
+    print(f'polar: {out} ({polar["n_steps"]} steps @100 Hz, '
+          f'{polar["duration_s"]:.2f} s, {len(polar["phonemes"])} phonemes)')
+    return 0
+
+
+def cmd_inspect(args: argparse.Namespace) -> int:
+    import numpy as np
+    from vtl_synth.core.constants import TRACT_PARAM_NAMES, N_TRACT_PARAMS
+    from vtl_synth.video.renderer import read_tract
+
+    path = Path(args.file)
+    if not path.exists():
+        print(f'not found: {path}')
+        return 1
+    suffix = path.suffix.lower()
+    if suffix in ('.ges', '.seg'):
+        print(f'{suffix} files belong to the native VTL gesture '
+              f'pipeline of the reference repository; this engine '
+              f'goes text -> tract directly (no .ges/.seg stage).')
+        return 1
+
+    data, sr = read_tract(path)
+    print(f'file      : {path}')
+    print(f'shape     : {data.shape}  ({data.shape[1] - 19} glottis cols)'
+          if data.shape[1] > 19 else
+          f'shape     : {data.shape}')
+    print(f'rate      : {sr:.0f} Hz')
+    print(f'duration  : {data.shape[0] / sr:.3f} s')
+
+    names = list(TRACT_PARAM_NAMES)
+    tract = data[:, :N_TRACT_PARAMS]
+
+    if args.states:
+        n = args.states
+        idx = list(range(min(n, len(tract)))) \
+            + list(range(max(0, len(tract) - n), len(tract)))
+        seen = set()
+        for i in idx:
+            if i in seen:
+                continue
+            seen.add(i)
+            print(f'\n--- frame {i} (t = {i / sr * 1000:.0f} ms) ---')
+            for j, name in enumerate(names):
+                print(f'  {name:<12s} {tract[i, j]:9.3f}')
+
+    if args.ranges:
+        print('\n--- tract parameter ranges ---')
+        print(f'  {"param":<12s} {"min":>9s} {"max":>9s} {"mean":>9s}')
+        for j, name in enumerate(names):
+            col = tract[:, j]
+            print(f'  {name:<12s} {col.min():9.3f} {col.max():9.3f} '
+                  f'{col.mean():9.3f}')
+    return 0
+
+
+def cmd_plot_tract(args: argparse.Namespace) -> int:
+    from vtl_synth.video.tract_figure import plot_tract_file
+    path = Path(args.file)
+    if not path.exists():
+        print(f'not found: {path}')
+        return 1
+    plot_tract_file(path, out_path=args.output, which=args.which,
+                    params=args.params, show_stats=args.ranges)
+    return 0
+
+
+def cmd_tract_to_ema(args: argparse.Namespace) -> int:
+    """Existing .tract -> EMA coil trajectories (.csv/.json/.pos/.npy).
+
+    Simulates EMA coil trajectories from the VTL anchor points of a
+    .tract file. Default coil set: T1, T2, T3, UL, LL, JAW, VEL.
+    """
+    from vtl_synth.core.ema import EmaExtractor, EMA_COIL_CATALOG
+    from vtl_synth.core.ema_writer import write_ema
+
+    path = Path(args.tract)
+    if not path.exists():
+        print(f'not found: {path}')
+        return 1
+
+    coils = list(args.coils.split(',')) if args.coils else None
+    ext = EmaExtractor(coils=coils, mode=args.mode,
+                       sample_rate=args.sample_rate)
+    result = ext.extract_from_tract(path)
+
+    out_path = Path(args.output) if args.output else \
+        path.with_suffix(args.format)
+    if not out_path.suffix:
+        out_path = out_path.with_suffix(args.format)
+    written = write_ema(result, out_path)
+
+    print('=' * 60)
+    print('SUCCESS (tract-to-ema)')
+    print(f'  source    : {path}')
+    print(f'  mode      : {result.mode}')
+    print(f'  coils     : {result.coils}')
+    print(f'  frames    : {result.n_frames} @ {result.sample_rate:.0f} Hz '
+          f'({result.duration_s:.3f} s)')
+    print(f'  output    : {written}')
+    print('=' * 60)
+    return 0
+
+
+def cmd_tract_to_ema_video(args: argparse.Namespace) -> int:
+    """Existing .tract + .wav -> MP4 with EMA coil overlays.
+
+    Renders the sagittal vocal-tract video with the 7 EMA coils
+    (T1, T2, T3, UL, LL, JAW, VEL) overlaid as colored dots.
+    """
+    from vtl_synth.video.ema_overlay import render_ema_overlay_video
+
+    tract = Path(args.tract)
+    if not tract.exists():
+        print(f'not found: {tract}')
+        return 1
+    wav = Path(args.wav) if args.wav else None
+    if wav is not None and not wav.exists():
+        print(f'not found: {wav}')
+        return 1
+    out = Path(args.output) if args.output else \
+        tract.with_suffix('.ema.mp4')
+    written = render_ema_overlay_video(
+        tract_path=tract, out_path=out, wav_path=wav,
+        fps=args.fps, scale=args.scale)
+    print('=' * 60)
+    print('SUCCESS (tract-to-ema-video)')
+    print(f'  source    : {tract}')
+    if wav is not None:
+        print(f'  audio     : {wav}')
+    print(f'  output    : {written}')
+    print('=' * 60)
+    return 0
+
+
+def cmd_tract_to_ema_report(args: argparse.Namespace) -> int:
+    """Existing .tract (+ .mp4) -> self-contained HTML report.
+
+    Produces a single .html file with the trajectory PNG and
+    (optionally) the MP4 video embedded as base64, plus an
+    auto-generated textual description (statistics computed
+    from the actual data -- no hardcoded values).
+    """
+    from vtl_synth.core.ema_report import generate_html_report
+
+    tract = Path(args.tract)
+    if not tract.exists():
+        print(f'not found: {tract}')
+        return 1
+    mp4 = Path(args.mp4) if args.mp4 else None
+    if mp4 is not None and not mp4.exists():
+        print(f'warning: mp4 not found, skipping video block: {mp4}')
+        mp4 = None
+    out = Path(args.output) if args.output else \
+        tract.with_suffix('.ema.html')
+    written = generate_html_report(
+        tract_path=tract, out_html=out, mp4_path=mp4,
+        mode=args.mode)
+    print('=' * 60)
+    print('SUCCESS (tract-to-ema-report)')
+    print(f'  source    : {tract}')
+    if mp4 is not None:
+        print(f'  video     : {mp4}')
+    print(f'  output    : {written}')
+    print(f'  size      : {written.stat().st_size:,} bytes')
+    print('=' * 60)
+    return 0
+
+
+# ==========================================================================
+# Parser
+# ==========================================================================
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        prog='vtl-synth',
+        description='Articulatory synthesis (Berthommier COVTL model '
+                    '+ VocalTractLab): text -> tract -> wav -> mp4',
+    )
+    sub = ap.add_subparsers(dest='command', required=True)
+
+    # ---- run -------------------------------------------------------------
+    p = sub.add_parser('run', help='text -> .tract + .wav + .mp4')
+    p.add_argument('text', help='English text, or SAMPA with --phonetic')
+    p.add_argument('-o', '--output-dir', default='out',
+                   help='output directory (default: ./out)')
+    p.add_argument('--label', default=None,
+                   help='file stem (default: derived from the text)')
+    p.add_argument('--no-video', action='store_true',
+                   help='skip the MP4 rendering')
+    p.add_argument('--polar', action='store_true',
+                   help='also write the .polar intermediate file (100 Hz '
+                        'polar trajectories + phoneme timing) and render '
+                        'the dual-panel video (tract | polar figure)')
+    p.add_argument('--fps', type=int, default=25,
+                   help='video frame rate (default: 25)')
+    p.add_argument('--scale', type=int, default=2,
+                   help='pixels per SVG unit (default: 2 -> 960x840)')
+    _add_engine_options(p)
+    p.set_defaults(func=cmd_run)
+
+    # ---- text-to-wav -----------------------------------------------------
+    p = sub.add_parser('text-to-wav', help='text -> .wav only')
+    p.add_argument('text', help='English text, or SAMPA with --phonetic')
+    p.add_argument('-o', '--output-dir', default='out',
+                   help='output directory (default: ./out)')
+    p.add_argument('--label', default=None,
+                   help='file stem (default: derived from the text)')
+    _add_engine_options(p)
+    p.set_defaults(func=cmd_text_to_wav)
+
+    # ---- tract-to-mp4 ----------------------------------------------------
+    p = sub.add_parser('tract-to-mp4',
+                       help='existing .tract (+ .wav) -> .mp4')
+    p.add_argument('tract', help='input .tract file (400 Hz)')
+    p.add_argument('wav', nargs='?', default=None,
+                   help='audio track (.wav); re-synthesized when omitted')
+    p.add_argument('-o', '--output', default=None,
+                   help='output .mp4 (default: stem of the .tract)')
+    p.add_argument('--fps', type=int, default=25,
+                   help='video frame rate (default: 25)')
+    p.add_argument('--scale', type=int, default=2,
+                   help='pixels per SVG unit (default: 2)')
+    p.set_defaults(func=cmd_tract_to_mp4)
+
+    # ---- polar-video -----------------------------------------------------
+    p = sub.add_parser('polar-video',
+                       help='.tract + .polar -> dual MP4 (tract | polar)')
+    p.add_argument('tract', help='input .tract file (400 Hz)')
+    p.add_argument('--polar', required=True,
+                   help='.polar intermediate file (vtl-synth polar-build '
+                        'or `vtl-synth run --polar`)')
+    p.add_argument('wav', nargs='?', default=None,
+                   help='audio track (.wav)')
+    p.add_argument('-o', '--output', default=None,
+                   help='output .mp4 (default: stem of the .tract)')
+    p.add_argument('--fps', type=int, default=25,
+                   help='video frame rate (default: 25)')
+    p.add_argument('--scale', type=int, default=2,
+                   help='pixels per SVG unit (default: 2)')
+    p.set_defaults(func=cmd_polar_video)
+
+    # ---- polar-build -----------------------------------------------------
+    p = sub.add_parser('polar-build',
+                       help='phrase (internal notation) -> .polar file')
+    p.add_argument('phrase',
+                   help='phrase in the internal notation (e.g. "ba.da.ga")')
+    p.add_argument('-o', '--output', required=True, help='output .polar file')
+    _add_engine_options(p)
+    p.set_defaults(func=cmd_polar_build)
+
+    # ---- plot-tract ------------------------------------------------------
+    p = sub.add_parser('plot-tract',
+                       help='figure (PNG) of a .tract file (400 Hz)')
+    p.add_argument('file', help='input .tract file')
+    p.add_argument('-o', '--output', default=None,
+                   help='output figure (default: stem of the .tract, .png)')
+    p.add_argument('--which', default='tract', choices=['tract', 'glottis', 'all'],
+                   help="parameter blocks to plot (default: 'tract')")
+    p.add_argument('--params', nargs='+', default=None, metavar='NAME',
+                   help='restrict the tract block, e.g. --params JX JA TTX TTY')
+    p.add_argument('--ranges', action='store_true',
+                   help='also print the min/max/mean table (as inspect --ranges)')
+    p.set_defaults(func=cmd_plot_tract)
+
+    # ---- inspect ---------------------------------------------------------
+    p = sub.add_parser('inspect', help='summarize a .tract file')
+    p.add_argument('file', help='input .tract file')
+    p.add_argument('--states', type=int, default=0, metavar='N',
+                   help='print the first and last N tract states')
+    p.add_argument('--ranges', action='store_true',
+                   help='print min/max/mean per tract parameter')
+    p.set_defaults(func=cmd_inspect)
+
+
+    # ---- tract-to-ema --------------------------------------------------
+    p = sub.add_parser('tract-to-ema',
+                       help='existing .tract -> EMA coil trajectories')
+    p.add_argument('tract', help='input .tract file (400 Hz)')
+    p.add_argument('-o', '--output', default=None,
+                   help='output file (default: stem of the .tract + .csv)')
+    p.add_argument('--format', default='.csv',
+                   choices=['.csv', '.json', '.pos', '.npy'],
+                   help='output format (default: .csv)')
+    p.add_argument('--mode', default='vtl', choices=['vtl', 'approx'],
+                   help="extraction mode: 'vtl' uses the VTL wheel (accurate, default); "                       "'approx' uses the affine fallback (no VTL needed)")
+    p.add_argument('--sample-rate', type=float, default=None,
+                   metavar='HZ',
+                   help='output sample rate in Hz (default: 400, the .tract rate; "                       "pass 100 or 200 to decimate to standard EMA rate)')
+    p.add_argument('--coils', default=None,
+                   help='comma-separated coil names (default: T1,T2,T3,UL,LL,JAW,VEL)')
+    p.set_defaults(func=cmd_tract_to_ema)
+
+
+    # ---- tract-to-ema-video -------------------------------------------
+    p = sub.add_parser('tract-to-ema-video',
+                       help='.tract (+ .wav) -> MP4 with EMA overlays')
+    p.add_argument('tract', help='input .tract file (400 Hz)')
+    p.add_argument('wav', nargs='?', default=None,
+                   help='optional audio (.wav) to mux in')
+    p.add_argument('-o', '--output', default=None,
+                   help='output .mp4 (default: stem + .ema.mp4)')
+    p.add_argument('--fps', type=int, default=100,
+                   help='video frame rate (default: 100, smooth EMA '
+                        'estimation; the tract is at 400 Hz)')
+    p.add_argument('--scale', type=int, default=2,
+                   help='pixels per SVG unit (default: 2 -> 960x840)')
+    p.set_defaults(func=cmd_tract_to_ema_video)
+
+    # ---- tract-to-ema-report -------------------------------------------
+    p = sub.add_parser('tract-to-ema-report',
+                       help='.tract (+ .mp4) -> self-contained HTML report')
+    p.add_argument('tract', help='input .tract file (400 Hz)')
+    p.add_argument('mp4', nargs='?', default=None,
+                   help='optional MP4 video to embed (e.g. out/x.ema.mp4)')
+    p.add_argument('-o', '--output', default=None,
+                   help='output .html (default: stem + .ema.html)')
+    p.add_argument('--mode', default='vtl', choices=['vtl', 'approx'],
+                   help="extraction mode (default: 'vtl')")
+    p.set_defaults(func=cmd_tract_to_ema_report)
+
+    # ---- global options (before the subcommand on the command line) ----
+    ap.add_argument('--debug', action='store_true',
+                    help="show the full traceback on error")
+    return ap
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return args.func(args)
+    except Exception as e:
+        import traceback
+        if getattr(args, 'debug', False) or '--debug' in (sys.argv or []):
+            traceback.print_exc()
+        print(f'ERROR: {e}', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
