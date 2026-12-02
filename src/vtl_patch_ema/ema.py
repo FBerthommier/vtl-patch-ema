@@ -98,17 +98,10 @@ Coil name         Anatomical landmark
 
 References
 ----------
-- Birkholz, P. (2010+). VocalTractLab 2.4. https://www.vocaltractlab.de/
-- Berthommier, F. (2021). A mathematical model of the vowel space.
-  arXiv:2111.00868. https://arxiv.org/abs/2111.00868
-- Berthommier, F. (2023). Why can big.bi be changed to bi.gbi?
-  arXiv:2307.02299. https://arxiv.org/abs/2307.02299
-- Berthommier, F. (2024). Synthèse de syllabes avec un modèle de Maeda
-  piloté par une représentation complexe. JEP 2024.
-  https://aclanthology.org/2024.jeptalnrecital-jep.55/
-- Berthommier, F. (2025). Articulatory modeling of the S-shaped F2
-  trajectories observed in Öhman's VCV syllables. Interspeech 2025.
-  HAL: hal-05233039.
+- Birkholz, P. (2010+). VocalTractLab. https://www.vocaltractlab.de/
+- Steiner, I. & Richmond, K. (2009). Towards unsupervised articulatory
+  resynthesis of German utterances using EMA data. Proc. Interspeech
+  2009, 2055-2058 — the virtual-EMA principle this package adapts.
 """
 
 from __future__ import annotations
@@ -625,9 +618,8 @@ def _incisor_extremum(
     # stage 2: plain extremum of the window, guarded by a residual
     # wall. The window is NARROWED to the anterior 1.6 cm for the
     # lower incisor: with an open jaw the mouth FLOOR can hang lower
-    # than the incisor bottom (JD3 valence start: floor vertex at
-    # x=4.39 wins the wide-window min-y and the reference jumps onto
-    # the floor); the incisor line is always within 1.6 cm of the tip.
+    # than the incisor bottom and would win a wide-window min-y; the
+    # incisor line is always within 1.6 cm of the tip.
     ys_win = ([i for i in win
                if float(pts[i, 0]) >= x_tip - 1.6] if mode == 'min_y'
               else win)
@@ -943,18 +935,12 @@ class _CoilTracker:
     LIP_ARC_MIN_CM: float = 0.3
     #: Short-motion prediction: with alpha > 0 the positional term of
     #: the cost targets ``pos_pred = pos + v`` where ``v`` is the
-    #: EMA-filtered per-frame velocity, instead of the plain previous
-    #: position (persistence). MEASURED AND REJECTED (JD3, v3 probe):
-    #: alpha=0.3 erases the valence T1 caps (13 -> 1) but degrades
-    #: this_is_easy T1 (4 -> 6) and makes the anchored JAW coil drift
-    #: (0.11 -> 0.42 cm; 0.96 at alpha=0.15 — the coil's velocity is
-    #: mostly reference jitter, so the prediction pushes it off the
-    #: incisor bottom); alpha >= 0.7 fails outright (drift 0.50,
-    #: repeatability 0.67). No alpha improves every phrase without
-    #: degrading another: keep 0.0 (strict persistence). The residual
-    #: T1/T2 caps are bounded catch-ups of the engine's discrete TS3
-    #: contour-rebuild steps (output speed capped at 0.14 cm/frame by
-    #: construction) — an engine artifact, not a tracking defect.
+    #: EMA-filtered per-frame velocity. Evaluated and rejected: velocity
+    #: prediction pushes the anchored JAW coil off the incisor bottom
+    #: (its velocity is mostly reference jitter) and no alpha improves
+    #: every phrase without degrading another — keep 0.0 (strict
+    #: persistence). The residual T1/T2 caps are bounded catch-ups of the
+    #: engine's discrete contour-rebuild steps.
     VEL_ALPHA: float = 0.0
     #: Per-coil memory-origin class for the anti-slide coordinate:
     #:
@@ -988,10 +974,9 @@ class _CoilTracker:
     #:     has no anchor, so the coil cannot follow the quasi-uniform
     #:     lip stretch (measured: corr(LL_x, LP) stays negative); an
     #:     absolute distance to the lip tip over-follows and ratchets
-    #:     (measured on the vtl-native phrases: UL drift 0.39 cm and
-    #:     UL-to-incisor distance swinging 0.24-0.99 cm with the 'tip'
-    #:     origin; 0.86 cm on valence with the historical lower-lip
-    #:     tip origin); the fixed-fraction setpoint follows the lip
+    #:     (measured on vtl-native and
+    #:     JD3 phrases: UL drift up to 0.39 cm with the 'tip' origin);
+    #:     the fixed-fraction setpoint follows the lip
     #:     with zero net drift and exact return on rest->rest ramps.
     #:
     #:   'root' (default) — outline-start arc (T2/T3: the dorsal arc
