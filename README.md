@@ -35,6 +35,29 @@ layer changes** (tongue mucosa ↔ sublingual base, lip ↔ incisor are
 impossible by construction). Outputs: CSV/JSON/Posit/NPY trajectories,
 a 100 fps coil-overlay MP4, and a self-contained HTML report.
 
+## Host integration branches (`covtl` / `vtl`)
+
+The package on `main` is **engine-agnostic**: it applies to `.tract`
+inputs, i.e. **downstream of any synthesis engine that writes them** —
+VocalTractLab **2.3** (vtl-pipeline native tract sequences) and
+VocalTractLab **2.4** (covtl-pipeline 30-column files). This is exactly
+how the TIMIT-25 matched-pair campaign post-processed its kept `tract/`
+dossier: the agent only had the `.tract` inputs and applied the covtl
+EMA means.
+
+For host-specific wiring (CLI subcommand names, cairo shim), two
+integration branches carry the ready-made host files — **switch with
+`git checkout covtl` / `git checkout vtl`**:
+
+| branch | host | `integrations/<host>/` contains |
+|--------|------|--------------------------------|
+| `covtl` | covtl-pipeline (`vtl_synth`, Berthommier COVTL, VTL 2.4) | `cli_main.py.modified`, `test_ema.py`, `HOST.md` |
+| `vtl` | vtl-pipeline (VTL 2.3, cmudict g2p) | `cli_main.py.modified`, `tests/conftest.py` + `_shim/cairosvg.py` (cairo stub), `HOST.md` |
+
+Each `HOST.md` documents the application steps for a fresh clone of that
+host. The synthesis engines stay untouched — the patch only adds the
+coil stage after the `.tract`.
+
 ## Prior art and attribution
 
 The idea of deriving **virtual EMA coil trajectories from the
