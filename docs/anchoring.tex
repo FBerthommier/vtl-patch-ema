@@ -1,0 +1,297 @@
+% anchoring.pdf — coil anchoring documentation (English US)
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\hypersetup{colorlinks=true, linkcolor=blue!60!black, urlcolor=blue!60!black}
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\small vtl-patch-ema — coil anchoring documentation}
+\fancyhead[R]{\small\thepage}
+
+\newcommand{\ok}[1]{\textcolor{green!55!black}{\textbf{#1}}}
+\newcommand{\pkg}{\texttt{vtl-patch-ema}}
+
+\title{Coil anchoring in \pkg{}:\\
+modalities of virtual-EMA tracking on VocalTractLab contours}
+\author{Package documentation — Fr\'ed\'eric Berthommier (GIPSA-Lab)}
+\date{December 2026 · v0.1.0 · GPL-3.0-or-later}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This document explains \textbf{how the six virtual-EMA coils (TT, TB, TD,
+UL, LL, JT) are anchored} on the mid-sagittal contours of a
+VocalTractLab \texttt{.tract} file, and why each modality was chosen.
+The package applies \textbf{downstream of the synthesis engines}: it
+takes \texttt{.tract} files as input — both the native dialect written by
+the vtl-pipeline chain (VocalTractLab 2.3) and the 30-column dialect of
+the covtl-pipeline chain (VocalTractLab 2.4) — and computes coil
+trajectories with a \emph{material-point} tracker. The virtual-EMA
+principle follows Steiner \& Richmond (Interspeech 2009), who first
+sampled ``virtual'' EMA coil trajectories on the wire-frame of the
+VocalTractLab model; the present package is an independent adaptation of
+that principle for cross-pipeline comparison and for interfacing with
+other EMA corpora (USC-TIMIT naming: TD/TB/TT/UL/LL/JT).
+\end{abstract}
+
+\tableofcontents
+
+% ---------------------------------------------------------------------------
+\section{Scope: downstream of the synthesis engines}
+
+The package reads \texttt{.tract} files and nothing else. Both file
+dialects are accepted natively (\texttt{tract\_io.read\_tract}):
+
+\begin{itemize}[itemsep=1pt]
+  \item \textbf{vtl dialect} — native VocalTractLab 2.3 sequences written
+        by the vtl-pipeline chain: a glottis-model header, then
+        glottis/tract line pairs;
+  \item \textbf{covtl dialect} — one state per line, 19 tract + 11
+        glottis columns at 400 Hz, written by the covtl-pipeline chain
+        (COVTL model, expressive prosody).
+\end{itemize}
+
+Because the coil stage only consumes the contours
+(\texttt{get\_outlines} of the VTL wheel, JD3 anatomy), it applies
+\textbf{downstream of any engine that writes a \texttt{.tract}} — 2.3 or
+2.4 — with no conversion and no engine run. This is how the TIMIT-25
+matched-pair campaign (25 sentences, 63\,783 frames) was post-processed:
+the kept \texttt{tract/} dossier was the only input
+(\href{https://github.com/FBerthommier/vtl-patch-ema}{full audit
+available upstream}).
+
+\section{Contour segmentation into anatomical chains}
+
+Each \texttt{get\_outlines} contour mixes several anatomical layers
+along one polyline; the point order is not contractual and duplicate
+vertices occur. The segmentation (\texttt{\_segment\_contour}) is
+therefore purely geometric:
+
+\begin{itemize}[itemsep=2pt]
+  \item \textbf{tongue} is split into \texttt{tongue.surface} (the
+        mucosa: root $\rightarrow$ dorsum $\rightarrow$ apex) and
+        \texttt{tongue.base} (the sublingual floor) at the
+        \emph{dominant vertical gutter} — the largest step with
+        $|dy| \ge 0.6$~cm and $|dy| \ge 2|dx|$ among the last 8 steps.
+        The rule works for apex-up \emph{and} apex-down postures (a
+        half-plane $y$-threshold does not: the apex itself crosses
+        $y=0$).
+  \item \textbf{upper / lower} are reduced to their
+        \emph{inciso-labial chains} (\texttt{upper.anterior},
+        \texttt{lower.anterior}) by walking from the max-$x$ vertex
+        while steps stay $\le$ 0.5~cm and $x$ does not re-advance by
+        more than 0.25~cm — this cuts the walk at the incisor zigzag.
+        The whole outlines are also kept (\texttt{.full}) for the coils
+        anchored on the incisor line (§\ref{sec:anchors}).
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{img/fig_chains.pdf}
+\caption{Segmentation and coil anchors on real JD3 contours
+(valence phrase). Left: rest posture. Right: open jaw. The six coils
+(coloured dots) live on their own chains; the sublingual base (red) is a
+forbidden layer for the tongue coils.}
+\label{fig:chains}
+\end{figure}
+
+% ---------------------------------------------------------------------------
+\section{Anatomical anchors}\label{sec:anchors}
+
+At frame 0 — and at any re-initialisation — every coil is placed by an
+anatomical rule on its chain:
+
+\begin{center}
+\begin{tabular}{p{1.1cm}p{2.6cm}p{8.4cm}}
+\toprule
+coil & chain & anchor \\
+\midrule
+\textbf{TT} & \texttt{tongue.surface} & apex of the mucosal surface
+(max-$x$, with a ``higher-by-0.5~cm'' tie-break against the under-rim). \\
+\textbf{TB} & \texttt{tongue.surface} & 1.5~cm back along the surface
+arc from TT. \\
+\textbf{TD} & \texttt{tongue.surface} & 3.0~cm back along the surface
+arc from TT. \\
+\textbf{JT} & \texttt{lower.full} & \textbf{bottom extremum of the
+lower-incisor vertical line} (\texttt{\_incisor\_extremum}): the vertex
+whose forward wall rises $\ge$ 0.30~cm over two vertices — the incisor
+line itself — searched 0.25--2.6~cm behind the lip tip. Rigid,
+jaw-driven only. Tip-referenced fallback when no valid extremum exists. \\
+\textbf{LL} & \texttt{lower.full} & 0.6~cm of arc \emph{above} the same
+incisor bottom — the lip tissue referenced to the incisor, at a constant
+vermillion-to-teeth distance. \\
+\textbf{UL} & \texttt{upper.anterior} & mid-lip: fixed fraction 0.5 of
+the lip arc from the upper-incisor tip (max-$y$ wall of the teeth
+zigzag). Tip-referenced fallback. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The JT anchor deserves a note: the incisor line of the lower outline ends
+in a sharp \emph{V} whose bottom is a rigid, jaw-driven extremum that the
+lip can never capture during protrusion. The detection is structural
+(the steep forward wall), not positional — it survives wide-open,
+protruded and retracted postures where window or $y$-threshold rules fail.
+
+% ---------------------------------------------------------------------------
+\section{Material-point tracking}
+
+After initialisation, each coil is \emph{followed}, never re-selected.
+At each frame the new position is the point of the coil's own chain
+minimising
+
+\begin{equation}
+\mathrm{cost}(p) \;=\; \underbrace{\lVert p - p_{t-1}\rVert^2}_{\text{
+fidelity: follow the tissue}} \;+\;
+\underbrace{\lambda\,\bigl(m(p) - m_{t-1}\bigr)^2}_{\text{anti-slide:
+resist tissue drift}} ,
+\qquad \lambda = 4,
+\end{equation}
+
+where $m$ is the coil's \emph{memory coordinate} on the chain
+(§\ref{sec:memory}), restricted to an arc window of $\pm$0.5~cm around
+$m_{t-1}$. Candidates are resampled every 0.05~cm along the chain, so
+the update is continuous (no vertex snapping).
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.94\textwidth]{img/fig_cost.pdf}
+\caption{The two cost terms. When the engine rebuilds the surface
+(candidate moves 0.55~cm away), the anti-slide term pulls the optimum
+towards the memory anchor: the coil lags and catches up instead of
+teleporting.}
+\label{fig:cost}
+\end{figure}
+
+\subsection{Guardrails}
+
+\begin{center}
+\begin{tabular}{llp{8.4cm}}
+\toprule
+event & rule & action \\
+\midrule
+step reject & step $>$ 1.0 cm/frame & keep the previous position
+(\texttt{rejected\_steps}) \\
+speed cap & step $>$ 0.14 cm/frame & move at most 0.14 cm, re-projected
+locally on the chain; catch up over 1--2 frames
+(\texttt{speed\_capped\_frames}) \\
+chain vanished & degenerate contour & hold the position
+(\texttt{held\_frames}) \\
+lost coil & 40 consecutive lost frames & anatomical re-initialisation
+(\texttt{reinitialisations}) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+% ---------------------------------------------------------------------------
+\section{Memory origins: one reference per coil}\label{sec:memory}
+
+The anti-slide term needs a \emph{coordinate origin}, and no single
+origin fits every coil: an arc measured from the wrong end accumulates
+the deformation of unrelated tissue and drags the coil along it (a
+``ratchet''). Each coil therefore carries its own origin class
+(\texttt{\_COIL\_ORIGIN}):
+
+\begin{center}
+\begin{tabular}{p{1.5cm}p{2.5cm}p{8.0cm}}
+\toprule
+coil(s) & origin & rationale \\
+\midrule
+\textbf{TT} & \emph{extremum} — arc to the chain apex, recomputed each
+frame ($m \equiv 0$) & the apex is the coil itself; immune to the
+pharyngeal re-tessellation of the root side, which ratcheted a 0.5~cm
+root-arc step onto the tip. \\
+\textbf{TB, TD} & \emph{root} — outline-start arc & the dorsal arc from
+the tongue root is long and stable (drift $\le$ 0.10 cm). \\
+\textbf{UL} & \emph{tip} — arc from the upper-lip chain end & the tip is
+the stable end of the short lip chain. \\
+\textbf{LL, JT} & \emph{root} — outline-start arc over the floor and
+mentum & that path crosses only rigid, jaw-driven tissue; drift
+$\le$ 0.09 cm. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.96\textwidth]{img/fig_memory.pdf}
+\caption{The lower chain at rest (JD3) with the two incisor-referenced
+anchors. JT sits at the incisor bottom (memory origin $m=0$); LL rides
+0.6~cm of arc above it, on the lip wall. The root-origin arc (left)
+crosses only rigid tissue.}
+\label{fig:memory}
+\end{figure}
+
+Evaluated and \textbf{rejected} variants (measured, documented upstream):
+tip-origin memory on the lower outline (0.75 cm ratchet); V-origin with
+per-frame re-detection plus coordinate re-basing (1.5 cm drag on
+detection hops); V-origin without re-basing (1.0 cm detector migration);
+apex-origin for TD (0.65 cm, the apex-to-dorsum arc bends).
+
+% ---------------------------------------------------------------------------
+\section{Validation}
+
+On the TIMIT-25 corpus (25 sentences $\times$ 2 pipelines, 63\,783
+frames, JD3 identical on both sides):
+
+\begin{itemize}[itemsep=1pt]
+  \item max step $\le$ \textbf{0.14 cm/frame} on every coil of every
+        phrase;
+  \item \textbf{zero anatomical layer changes} (min distance of the
+        tongue coils to the sublingual base 0.43--0.69 cm);
+  \item posture repeatability $\le$ 0.39 cm; net drift $\le$ 0.35 cm;
+  \item 46/50 files strict PASS; the 4 residual overshoots are bounded
+        hysteresis of local minima in flat cost regions ($\le$ 0.59 cm),
+        not jumps.
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.96\textwidth]{img/fig_glued.pdf}
+\caption{Glued-coil behaviour on the valence phrase (JD3, 5.1 s): UL
+follows the lip-protrusion parameter LP of its own engine
+(corr = +1.00), while JT stays on the incisor bottom across the whole
+jaw rotation (corr(JT $y$, JA) = +1.00). The two coils are independent,
+as their anatomical references dictate.}
+\label{fig:glued}
+\end{figure}
+
+% ---------------------------------------------------------------------------
+\section{Usage}
+
+\begin{verbatim}
+vtl-ema tract-to-ema myphrase.tract -o myphrase.ema.csv       # trajectories
+vtl-ema tract-to-ema-video myphrase.tract myphrase.wav        # 100 fps MP4
+vtl-ema tract-to-ema-report myphrase.tract myphrase.ema.mp4   # HTML report
+\end{verbatim}
+
+The video overlay and the CSV are produced from the same tracker output
+by construction (single source of truth). Without the VTL wheel, an
+affine \texttt{approx} mode keeps the package usable for CI.
+
+\section{References}
+
+\begin{enumerate}[itemsep=2pt]
+  \item I. Steiner \& K. Richmond (2009). \emph{Towards unsupervised
+        articulatory resynthesis of German utterances using EMA data}.
+        Interspeech 2009, 2055--2058. — virtual-EMA prior art.
+  \item P. Birkholz (2006). \emph{3D-Artikulatorische Sprachsynthese},
+        Logos; P. Birkholz \& B. J. Kröger (2007), Springer — the
+        VocalTractLab model.
+  \item USC-TIMIT corpus (Byun \& Rose, USC SAIL) — TD/TB/TT/UL/LL/JT
+        sensor naming.
+  \item P. J. Jackson \& V. D. Singampalli (2009). Speech Communication
+        51(8):695--710 — articulator relevance weighting.
+  \item F. Berthommier (2021--2025) — COVTL model, vtl-pipeline,
+        covtl-pipeline, TIMIT-25 comparison campaign.
+\end{enumerate}
+
+\end{document}
