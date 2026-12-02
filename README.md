@@ -141,16 +141,23 @@ corpus (25 sentences × 2 pipelines, 63 783 frames, see
 - coil MP4s and CSVs are produced from the same trajectories by
   construction (single source of truth).
 
-### Example — cross-pipeline rendering
+### Example — one sentence, both `.tract` dialects
 
-*"This was easy for us."* (TIMIT-25, sentence 001): **synthesised by
-vtl-pipeline** (native tract sequence, VTL 2.3 engine), **coil overlay
-rendered with this package** (the covtl-style Pillow reader accepts both
-`.tract` dialects — no conversion needed). Six coils, 100 fps,
-1.6 s sentence:
+*"This was easy for us."* (TIMIT-25, sentence 001) — the same package
+renders the coil overlay from **either dialect**, with no conversion:
 
-![EMA coil overlay — TIMIT-001, vtl synthesis + this package](docs/img/001_ema.gif)
+**vtl dialect** — native tract sequence, VTL 2.3 engine
+(vtl-pipeline synthesis):
 
+![EMA coil overlay — vtl dialect (vtl-pipeline synthesis)](docs/img/001_ema_vtl.gif)
+
+**covtl dialect** — 30-column file at 400 Hz, COVTL engine with
+expressive prosody (covtl-pipeline synthesis, ×1.7 slower natural pace):
+
+![EMA coil overlay — covtl dialect (covtl-pipeline synthesis)](docs/img/001_ema_covtl.gif)
+
+Both dialects are read natively by `vtl_patch_ema.tract_io` — the coil
+stage applies **downstream of the synthesis engines** (VTL 2.3 / 2.4).
 Upstream: `vtl_vs_covtl_timit25/` campaign (25 matched pairs, JD3
 identical on both sides, full quality audit in the campaign report).
 
