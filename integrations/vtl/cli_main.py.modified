@@ -1,0 +1,497 @@
+# SPDX-FileCopyrightText: 2026 Frédéric Berthommier
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+
+"""vtl-pipeline command-line interface.
+
+Subcommands:
+    run           all-in-one: text -> wav + mp4 (+ intermediates)
+    text-to-wav   text -> wav (+ .seg, .ges, .tract)
+    wav-to-mp4    existing tract + wav -> mp4 (alias: tract-to-mp4)
+    inspect       figure a .seg, .ges or .tract file (with --tier for .ges)
+    info          show VTL backend + constants
+    version       print package version
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+from typing import List, Optional
+
+from .. import __version__
+from ..vtl.api import VtlApi, VtlBackend
+from ..core.pipeline import Pipeline
+
+
+def _add_common_args(p: argparse.ArgumentParser) -> None:
+    """Add backend + g2p args shared across synthesis commands. Does NOT add
+    --output-dir/-o because some commands need a different -o semantics."""
+    p.add_argument(
+        "--backend", choices=["krug", "quantling"], default=None,
+        help="VTL backend (auto-detect by default).",
+    )
+    p.add_argument(
+        "--g2p", choices=["cmudict", "g2p-en", "epitran"], default="cmudict",
+        help="Grapheme-to-phoneme backend.",
+    )
+    p.add_argument(
+        "--speaker", type=Path, default=None,
+        help="Override speaker file (quantling backend only).",
+    )
+
+
+def _add_output_dir_arg(p: argparse.ArgumentParser) -> None:
+    """Add --output-dir/-o for commands that produce a directory of artifacts."""
+    p.add_argument(
+        "--output-dir", "-o", type=Path, default=Path("./vtl_out"),
+        help="Output directory (default: ./vtl_out).",
+    )
+
+
+def _make_pipeline(args: argparse.Namespace, render_video: bool) -> Pipeline:
+    backend = VtlBackend(args.backend) if args.backend else None
+    return Pipeline(
+        backend=backend,
+        g2p_backend=args.g2p,
+        speaker_path=args.speaker,
+        render_video=render_video,
+    )
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    pipe = _make_pipeline(args, render_video=not args.audio_only)
+    result = pipe.run(
+        text=args.text,
+        output_dir=args.output_dir,
+        fps=args.fps,
+        width=args.width,
+        height=args.height,
+        name_prefix=args.name,
+    )
+    _print_result(result, include_video=not args.audio_only)
+    return 0
+
+
+def cmd_text_to_wav(args: argparse.Namespace) -> int:
+    pipe = _make_pipeline(args, render_video=False)
+    result = pipe.run(
+        text=args.text,
+        output_dir=args.output_dir,
+        name_prefix=args.name,
+    )
+    _print_result(result, include_video=False)
+    return 0
+
+
+def cmd_wav_to_mp4(args: argparse.Namespace) -> int:
+    """Re-render video from an existing tract sequence + wav."""
+    pipe = _make_pipeline(args, render_video=True)
+    info = pipe.render_video_from_files(
+        tract_path=Path(args.tract),
+        wav_path=Path(args.wav),
+        out_mp4_path=Path(args.output),
+        fps=args.fps,
+        width=args.width,
+        height=args.height,
+    )
+    print(f"Video: {args.output}")
+    print(f"  duration : {info.duration_s:.4f} s")
+    print(f"  size     : {info.size_bytes} bytes")
+    print(f"  video    : {info.video_codec} {info.width}x{info.height} @ {info.fps} fps")
+    print(f"  audio    : {info.audio_codec} {info.audio_sample_rate} Hz, {info.audio_channels} ch")
+    return 0
+
+
+def cmd_info(args: argparse.Namespace) -> int:
+    """Show VTL backend + constants."""
+    backend = VtlBackend(args.backend) if args.backend else None
+    vtl = VtlApi(backend=backend, speaker_path=args.speaker)
+    try:
+        c = vtl.get_constants()
+        print(f"VTL backend: {vtl.backend.value}")
+        print(f"Constants:")
+        print(f"  audio_sampling_rate            : {c.audio_sampling_rate} Hz")
+        print(f"  internal_sampling_rate         : {c.internal_sampling_rate:.4f} Hz")
+        print(f"  num_tube_sections              : {c.num_tube_sections}")
+        print(f"  num_vocal_tract_params         : {c.num_vocal_tract_params}")
+        print(f"  num_glottis_params             : {c.num_glottis_params}")
+        print(f"  num_audio_samples_per_state    : {c.num_audio_samples_per_tract_state}")
+        print(f"  state hop                      : {c.num_audio_samples_per_tract_state / c.audio_sampling_rate * 1000:.3f} ms")
+    finally:
+        vtl.close()
+    return 0
+
+
+def cmd_version(args: argparse.Namespace) -> int:
+    print(f"vtl-pipeline {__version__}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# inspect subcommand
+# ---------------------------------------------------------------------------
+def cmd_inspect(args: argparse.Namespace) -> int:
+    """Figure a .seg, .ges or .tract file."""
+    from pathlib import Path
+    path = Path(args.file)
+    if not path.exists():
+        print(f"Error: file not found: {path}", file=sys.stderr)
+        return 2
+
+    # Detect type from extension, with --kind override
+    kind = args.kind
+    if kind is None:
+        if path.suffix == ".seg":
+            kind = "seg"
+        elif path.suffix == ".ges":
+            kind = "ges"
+        elif path.suffix == ".txt" or path.name.endswith("_tract_sequence.txt"):
+            kind = "tract"
+        else:
+            # Heuristic: try to detect from content
+            head = path.read_text(encoding="utf-8", errors="ignore")[:500]
+            if head.startswith("<gestural_score>"):
+                kind = "ges"
+            elif head.startswith("#") and "vocal fold model" in head.lower():
+                kind = "tract"
+            elif "name =" in head and "duration_s" in head:
+                kind = "seg"
+            else:
+                print(f"Error: cannot detect file kind for {path}. "
+                      f"Use --kind {{seg,ges,tract}}.", file=sys.stderr)
+                return 2
+
+    print("=" * 70)
+    print(f"Inspect: {path}")
+    print(f"Kind: {kind}")
+    print("=" * 70)
+    print()
+
+    if kind == "seg":
+        from ..tools.seg_inspector import parse_seg, format_seg_summary, format_seg_table
+        seg = parse_seg(path)
+        print("--- Summary ---")
+        print(format_seg_summary(seg))
+        print()
+        print("--- Table ---")
+        print(format_seg_table(seg))
+
+    elif kind == "ges":
+        from ..tools.ges_inspector import (
+            parse_ges, format_ges_summary, format_ges_tiers,
+            format_ges_tier_detail, ges_to_ascii_timeline,
+        )
+        ges = parse_ges(path)
+        print("--- Summary ---")
+        print(format_ges_summary(ges))
+        print()
+        print("--- Tiers overview ---")
+        print(format_ges_tiers(ges))
+        print()
+        if args.tier:
+            print(f"--- Detail: tier '{args.tier}' ---")
+            print(format_ges_tier_detail(ges, args.tier))
+            print()
+        if args.timeline:
+            print("--- ASCII timeline ---")
+            print(ges_to_ascii_timeline(ges, width=args.timeline_width))
+            print()
+
+    elif kind == "tract":
+        from ..tools.tract_inspector import (
+            parse_tract, format_tract_summary, format_tract_state_sample,
+            format_tract_param_ranges,
+        )
+        ts = parse_tract(path)
+        print("--- Summary (avec fréquence d'échantillonnage) ---")
+        print(format_tract_summary(ts))
+        print()
+        if args.states:
+            print(f"--- Sample states (first/last {args.states}) ---")
+            print(format_tract_state_sample(ts, n_samples=args.states))
+            print()
+        if args.ranges:
+            print("--- Param ranges (19 tract params) ---")
+            print(format_tract_param_ranges(ts))
+            print()
+
+    else:
+        print(f"Error: unknown kind '{kind}'", file=sys.stderr)
+        return 2
+
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Output formatting
+# ---------------------------------------------------------------------------
+def _print_result(result, include_video: bool) -> None:
+    print()
+    print("=" * 60)
+    print(f"Text          : {result.text}")
+    print(f"SAMPA         : {' '.join(result.sampa_sequence)}")
+    print(f"Phone dur total: {sum(result.durations_s):.4f} s")
+    print()
+    print("Artifacts:")
+    print(f"  .seg    : {result.seg_path}")
+    print(f"  .ges    : {result.ges_path}")
+    print(f"  .tract  : {result.tract_path}")
+    print(f"  .wav    : {result.wav_path}  "
+          f"({result.wav_sample_rate} Hz, {result.wav_duration_s:.4f} s)")
+    if include_video and result.mp4_path:
+        info = result.mp4_info
+        print(f"  .mp4    : {result.mp4_path}  "
+              f"({info.video_codec} {info.width}x{info.height} @ {info.fps} fps, "
+              f"{info.duration_s:.4f} s, {info.size_bytes} bytes)")
+    print("=" * 60)
+
+
+# ---------------------------------------------------------------------------
+# Parser
+# ---------------------------------------------------------------------------
+
+
+# ==========================================================================
+# EMA subcommands (VTL -> EMA patch)
+# ==========================================================================
+
+def cmd_tract_to_ema(args: argparse.Namespace) -> int:
+    """Existing .tract -> EMA coil trajectories (.csv/.json/.pos/.npy)."""
+    from ..core.ema import EmaExtractor
+    from ..core.ema_writer import write_ema
+    path = Path(args.tract)
+    if not path.exists():
+        print(f'not found: {path}')
+        return 1
+    coils = list(args.coils.split(',')) if args.coils else None
+    ext = EmaExtractor(coils=coils, mode=args.mode,
+                       sample_rate=args.sample_rate)
+    result = ext.extract_from_tract(path)
+    out_path = Path(args.output) if args.output else \
+        path.with_suffix(args.format)
+    if not out_path.suffix:
+        out_path = out_path.with_suffix(args.format)
+    written = write_ema(result, out_path)
+    print('=' * 60)
+    print('SUCCESS (tract-to-ema)')
+    print(f'  source    : {path}')
+    print(f'  mode      : {result.mode}')
+    print(f'  coils     : {result.coils}')
+    print(f'  frames    : {result.n_frames} @ {result.sample_rate:.0f} Hz '
+          f'({result.duration_s:.3f} s)')
+    print(f'  output    : {written}')
+    print('=' * 60)
+    return 0
+
+
+def cmd_tract_to_ema_video(args: argparse.Namespace) -> int:
+    """Existing .tract + .wav -> MP4 with EMA coil overlays."""
+    from ..video.ema_overlay import render_ema_overlay_video
+    tract = Path(args.tract)
+    if not tract.exists():
+        print(f'not found: {tract}')
+        return 1
+    wav = Path(args.wav) if args.wav else None
+    if wav is not None and not wav.exists():
+        print(f'not found: {wav}')
+        return 1
+    out = Path(args.output) if args.output else \
+        tract.with_suffix('.ema.mp4')
+    written = render_ema_overlay_video(
+        tract_path=tract, out_path=out, wav_path=wav,
+        fps=args.fps, scale=args.scale)
+    print('=' * 60)
+    print('SUCCESS (tract-to-ema-video)')
+    print(f'  source    : {tract}')
+    if wav is not None:
+        print(f'  audio     : {wav}')
+    print(f'  output    : {written}')
+    print('=' * 60)
+    return 0
+
+
+def cmd_tract_to_ema_report(args: argparse.Namespace) -> int:
+    """Existing .tract (+ .mp4) -> self-contained HTML report."""
+    from ..core.ema_report import generate_html_report
+    tract = Path(args.tract)
+    if not tract.exists():
+        print(f'not found: {tract}')
+        return 1
+    mp4 = Path(args.mp4) if args.mp4 else None
+    if mp4 is not None and not mp4.exists():
+        print(f'warning: mp4 not found: {mp4}')
+        mp4 = None
+    out = Path(args.output) if args.output else \
+        tract.with_suffix('.ema.html')
+    written = generate_html_report(
+        tract_path=tract, out_html=out, mp4_path=mp4,
+        mode=args.mode)
+    print('=' * 60)
+    print('SUCCESS (tract-to-ema-report)')
+    print(f'  source    : {tract}')
+    if mp4 is not None:
+        print(f'  video     : {mp4}')
+    print(f'  output    : {written}')
+    print(f'  size      : {written.stat().st_size:,} bytes')
+    print('=' * 60)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="vtl-pipeline",
+        description="Articulatory text-to-speech and video synthesis (VTL 2.3).",
+    )
+    sub = p.add_subparsers(dest="command", required=True)
+
+    # run
+    p_run = sub.add_parser("run", help="All-in-one: text -> wav + mp4.")
+    p_run.add_argument("text", help="Text to synthesize.")
+    _add_common_args(p_run)
+    _add_output_dir_arg(p_run)
+    p_run.add_argument(
+        "--name", default="output",
+        help="Filename prefix (default: output -> output.wav, output.mp4, ...).",
+    )
+    p_run.add_argument("--fps", type=int, default=30)
+    p_run.add_argument("--width", type=int, default=720)
+    p_run.add_argument("--height", type=int, default=540)
+    p_run.add_argument("--audio-only", action="store_true",
+                       help="Skip MP4 generation.")
+    p_run.set_defaults(func=cmd_run)
+
+    # text-to-wav
+    p_t2w = sub.add_parser("text-to-wav", help="Text -> wav (+ intermediates).")
+    p_t2w.add_argument("text", help="Text to synthesize.")
+    _add_common_args(p_t2w)
+    _add_output_dir_arg(p_t2w)
+    p_t2w.add_argument(
+        "--name", default="output",
+        help="Filename prefix (default: output).",
+    )
+    p_t2w.set_defaults(func=cmd_text_to_wav)
+
+    # wav-to-mp4
+    p_w2m = sub.add_parser(
+        "wav-to-mp4", aliases=["tract-to-mp4"],
+        help="Re-render video from existing tract sequence + wav.",
+    )
+    p_w2m.add_argument("tract", help="Path to tract sequence .txt file.")
+    p_w2m.add_argument("wav", help="Path to .wav file.")
+    p_w2m.add_argument("--output", "-o", type=Path, default=Path("./output.mp4"),
+                       help="Output MP4 path.")
+    _add_common_args(p_w2m)
+    p_w2m.add_argument("--fps", type=int, default=30)
+    p_w2m.add_argument("--width", type=int, default=720)
+    p_w2m.add_argument("--height", type=int, default=540)
+    p_w2m.set_defaults(func=cmd_wav_to_mp4)
+
+    # info
+    p_info = sub.add_parser("info", help="Show VTL backend + constants.")
+    p_info.add_argument("--backend", choices=["krug", "quantling"], default=None)
+    p_info.add_argument("--speaker", type=Path, default=None)
+    p_info.set_defaults(func=cmd_info)
+
+    # version
+    p_ver = sub.add_parser("version", help="Print package version.")
+    p_ver.set_defaults(func=cmd_version)
+
+    # inspect
+    p_ins = sub.add_parser(
+        "inspect",
+        help="Figure a .seg, .ges or .tract file (with timing, tiers, etc.).",
+    )
+    p_ins.add_argument("file", help="Path to .seg, .ges, or .tract file.")
+    p_ins.add_argument(
+        "--kind", choices=["seg", "ges", "tract"], default=None,
+        help="Force file kind (auto-detected by default).",
+    )
+    # .ges options
+    p_ins.add_argument(
+        "--tier", default=None,
+        help="(for .ges) Show detailed view of one tier, e.g. --tier vowel-gestures.",
+    )
+    p_ins.add_argument(
+        "--timeline", action="store_true",
+        help="(for .ges) Show an ASCII timeline of all tiers.",
+    )
+    p_ins.add_argument(
+        "--timeline-width", type=int, default=60,
+        help="(for .ges) Width in chars of the ASCII timeline (default: 60).",
+    )
+    # .tract options
+    p_ins.add_argument(
+        "--states", type=int, default=0,
+        help="(for .tract) Show first/last N states (default: 0 = none).",
+    )
+    p_ins.add_argument(
+        "--ranges", action="store_true",
+        help="(for .tract) Show min/max/mean/std for each of the 19 tract params.",
+    )
+    p_ins.set_defaults(func=cmd_inspect)
+
+
+    # ---- tract-to-ema (VTL -> EMA patch) -----------------------------
+    p_ema = sub.add_parser(
+        "tract-to-ema",
+        help="Existing .tract -> EMA coil trajectories (.csv/.json/.pos/.npy).",
+    )
+    p_ema.add_argument("tract", help="Input .tract file (400 Hz).")
+    p_ema.add_argument("-o", "--output", default=None,
+                       help="Output file (default: stem + .csv).")
+    p_ema.add_argument("--format", default=".csv",
+                       choices=[".csv", ".json", ".pos", ".npy"],
+                       help="Output format (default: .csv).")
+    p_ema.add_argument("--mode", default="vtl", choices=["vtl", "approx"],
+                       help="Extraction mode (default: vtl).")
+    p_ema.add_argument("--sample-rate", type=float, default=None,
+                       metavar="HZ",
+                       help="Output sample rate in Hz (default: 400).")
+    p_ema.add_argument("--coils", default=None,
+                       help="Comma-separated coil names "
+                            "(default: T1,T2,T3,UL,LL,JAW).")
+    p_ema.set_defaults(func=cmd_tract_to_ema)
+
+    # ---- tract-to-ema-video ------------------------------------------
+    p_emav = sub.add_parser(
+        "tract-to-ema-video",
+        help=".tract (+ .wav) -> MP4 with EMA coil overlays.",
+    )
+    p_emav.add_argument("tract", help="Input .tract file (400 Hz).")
+    p_emav.add_argument("wav", nargs="?", default=None,
+                        help="Optional audio (.wav) to mux in.")
+    p_emav.add_argument("-o", "--output", default=None,
+                        help="Output .mp4 (default: stem + .ema.mp4).")
+    p_emav.add_argument("--fps", type=int, default=25,
+                        help="Video frame rate (default: 25).")
+    p_emav.add_argument("--scale", type=int, default=2,
+                        help="Pixels per SVG unit (default: 2).")
+    p_emav.set_defaults(func=cmd_tract_to_ema_video)
+
+    # ---- tract-to-ema-report -----------------------------------------
+    p_emar = sub.add_parser(
+        "tract-to-ema-report",
+        help=".tract (+ .mp4) -> self-contained HTML report.",
+    )
+    p_emar.add_argument("tract", help="Input .tract file (400 Hz).")
+    p_emar.add_argument("mp4", nargs="?", default=None,
+                        help="Optional MP4 video to embed.")
+    p_emar.add_argument("-o", "--output", default=None,
+                        help="Output .html (default: stem + .ema.html).")
+    p_emar.add_argument("--mode", default="vtl", choices=["vtl", "approx"],
+                        help="Extraction mode (default: vtl).")
+    p_emar.set_defaults(func=cmd_tract_to_ema_report)
+
+    return p
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
