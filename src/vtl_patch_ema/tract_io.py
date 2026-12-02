@@ -1,4 +1,5 @@
-# -*- coding: utf-8 -*-
+# SPDX-FileCopyrightText: 2026 Frédéric Berthommier
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Readers for the two .tract dialects of the pipelines.
 
 * covtl-pipeline: one state per line (19 tract + 11 glottis columns),

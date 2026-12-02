@@ -1,4 +1,5 @@
-# -*- coding: utf-8 -*-
+# SPDX-FileCopyrightText: 2026 Frédéric Berthommier
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Thin bridge to the vocaltractlab-cython wheel (optional dependency).
 
 Only ``get_outlines`` (the mid-sagittal contours) is required for EMA

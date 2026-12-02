@@ -1,4 +1,5 @@
-# -*- coding: utf-8 -*-
+# SPDX-FileCopyrightText: 2026 Frédéric Berthommier
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Command-line interface: vtl-ema tract-to-ema[-video|-report]."""
 from __future__ import annotations
 

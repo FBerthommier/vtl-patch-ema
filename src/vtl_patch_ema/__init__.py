@@ -1,4 +1,5 @@
-# -*- coding: utf-8 -*-
+# SPDX-FileCopyrightText: 2026 Frédéric Berthommier
+# SPDX-License-Identifier: GPL-3.0-or-later
 """vtl-patch-ema — virtual-EMA coil trajectories from VocalTractLab.
 
 An adaptation (F. Berthommier, GIPSA-Lab) of the virtual-EMA idea of

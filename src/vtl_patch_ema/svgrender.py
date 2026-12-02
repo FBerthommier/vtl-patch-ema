@@ -1,4 +1,5 @@
-# -*- coding: utf-8 -*-
+# SPDX-FileCopyrightText: 2026 Frédéric Berthommier
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Pillow rasteriser for VTL sagittal SVG files (no cairo required).
 
 Extracted from the covtl-pipeline renderer; the VTL SVG contains only a

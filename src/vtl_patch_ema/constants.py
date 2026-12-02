@@ -1,4 +1,5 @@
-# -*- coding: utf-8 -*-
+# SPDX-FileCopyrightText: 2026 Frédéric Berthommier
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Canonical VocalTractLab mid-sagittal tract constants.
 
 The 19 tract control parameters of VocalTractLab 2.x (Birkholz) in their
