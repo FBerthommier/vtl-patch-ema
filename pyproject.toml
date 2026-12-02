@@ -1,0 +1,58 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vtl-patch-ema"
+version = "0.1.0"
+description = "Virtual-EMA coil trajectories from VocalTractLab .tract files — material-point tracking for cross-pipeline articulatory comparison"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "GPL-3.0-or-later" }
+authors = [
+    { name = "Frédéric Berthommier", email = "frederic.berthommier@gipsa-lab.grenoble-inp.fr" },
+]
+keywords = [
+    "EMA", "electromagnetic articulography", "VocalTractLab",
+    "articulatory synthesis", "virtual articulography", "TIMIT",
+    "speech production", "coil trajectories",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Multimedia :: Sound/Audio :: Speech",
+    "Topic :: Scientific/Engineering",
+]
+dependencies = [
+    "numpy>=1.24",
+    "pillow>=9.0",
+]
+
+[project.optional-dependencies]
+# the VTL wheel provides the mid-sagittal contours (get_outlines) and the
+# JD3 speaker anatomy; without it, only the affine 'approx' mode runs
+vtl = ["vocaltractlab-cython>=0.0.16"]
+report = ["matplotlib"]
+all = ["vocaltractlab-cython>=0.0.16", "matplotlib"]
+dev = ["pytest>=7"]
+
+[project.scripts]
+vtl-ema = "vtl_patch_ema.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/FBerthommier/vtl-patch-ema"
+Documentation = "https://github.com/FBerthommier/vtl-patch-ema/blob/main/docs/EMA.md"
+"Prior art: Steiner & Richmond 2009" = "https://www.coli.uni-saarland.de/steiner/publications/Interspeech2009.pdf"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
