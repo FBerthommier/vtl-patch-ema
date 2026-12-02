@@ -118,6 +118,19 @@ corpus (25 sentences × 2 pipelines, 63 783 frames, see
 - coil MP4s and CSVs are produced from the same trajectories by
   construction (single source of truth).
 
+### Example — cross-pipeline rendering
+
+*"This was easy for us."* (TIMIT-25, sentence 001): **synthesised by
+vtl-pipeline** (native tract sequence, VTL 2.3 engine), **coil overlay
+rendered with this package** (the covtl-style Pillow reader accepts both
+`.tract` dialects — no conversion needed). Six coils, 100 fps,
+1.6 s sentence:
+
+![EMA coil overlay — TIMIT-001, vtl synthesis + this package](docs/img/001_ema.gif)
+
+Upstream: `vtl_vs_covtl_timit25/` campaign (25 matched pairs, JD3
+identical on both sides, full quality audit in the campaign report).
+
 `check_anchor_quality.py`-style audits ship in the upstream patch
 repositories; the JSON report of the last extraction is available as
 `EmaResult.anchor_stats`.
@@ -144,6 +157,32 @@ binary wheel — useful for CI and writer I/O checks. Accuracy is coarse
 pip install -e ".[dev]"
 pytest            # synthetic-contour tests run without the VTL wheel
 ```
+
+## Release flow (staged)
+
+This package is **not published directly to PyPI**. Releases go through
+three stages, in order:
+
+1. **GitHub** — push the tag; CI runs the test suite (57 tests, the
+   synthetic subset without the VTL wheel);
+2. **TestPyPI** — dry run on the staging index:
+
+   ```bash
+   python -m build
+   python -m twine upload --repository testpypi dist/*
+   # verify: pip install --index-url https://test.pypi.org/simple/ vtl-patch-ema
+   # and: pip install --index-url https://test.pypi.org/simple/    #       --extra-index-url https://pypi.org/simple "vtl-patch-ema[vtl]"
+   ```
+
+3. **PyPI** — only after the TestPyPI install passes:
+
+   ```bash
+   python -m twine upload dist/*
+   ```
+
+All three stages distribute the same GPLv3 source; the `vtl` extra
+(`vocaltractlab-cython`) is resolved from the normal index at install
+time, not embedded.
 
 ## License
 
